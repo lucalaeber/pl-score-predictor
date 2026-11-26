@@ -25,7 +25,8 @@ import numpy as np
 import pandas as pd
 
 from model import DixonColes, XI, TRAIN_SEASON_CODES, load_season, eighteenth_place_baseline
-from injuries import MIN_SHARE, _get, fetch_fpl, sensitivity, team_names
+from fpl import fetch_fpl, get, team_names
+from injuries import MIN_SHARE, sensitivity
 
 FULL_MATCH_MINUTES = 72  # a regular playing 80% of a match counts as fully available
 
@@ -48,7 +49,7 @@ def main():
     # per gameweek, per player: minutes, xG, xGI
     live = {}
     for g in finished:
-        live[g] = {e["id"]: e["stats"] for e in _get(f"event/{g}/live/")["elements"]}
+        live[g] = {e["id"]: e["stats"] for e in get(f"event/{g}/live/")["elements"]}
 
     total_xgi = collections.defaultdict(float)       # player -> season xGI
     team_total = collections.defaultdict(float)

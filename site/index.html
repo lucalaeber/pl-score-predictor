@@ -1,5 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>2026-27 Match Predictions</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -472,16 +473,6 @@
     padding: 6px 2px 18px;
   }
 
-  @media (max-width: 560px) {
-    .table-head { display: none; }
-    .table-row { grid-template-columns: 26px 1fr 44px; grid-template-areas: "rank team pts" "odds odds odds" "gd gd gd"; row-gap: 4px; }
-    .table-row .rank { grid-area: rank; }
-    .table-row .team { grid-area: team; }
-    .table-row .pts { grid-area: pts; text-align: right; }
-    .table-row .gd { grid-area: gd; }
-    .table-row .odds { grid-area: odds; }
-    .table-row .pos { display: none; }
-  }
 
   .empty-msg {
     text-align: center;
@@ -514,386 +505,352 @@
     .score-compare { justify-content: center; }
     .hitchips { flex-direction: row; align-items: center; justify-content: center; }
   }
+
+  /* weekly-update additions */
+  .note-banner { border: 1px solid var(--away); border-radius: 8px; padding: 8px 12px; margin-top: 8px; font-size: 12.5px; color: var(--text-muted); max-width: 72ch; }
+  .score.final { background: var(--text); color: var(--bg); }
+  .ng-was .yes { color: var(--zone-top4); font-weight: 600; }
+  .ng-was .no { color: var(--zone-releg); font-weight: 600; }
+  .ng-was { white-space: nowrap; }
+  details.gw .ng-card { border: none; border-top: 1px solid var(--border); border-radius: 0; box-shadow: none; margin: 0; }
+  .scores { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .sc { font-family: "IBM Plex Mono", monospace; font-size: 10.5px; background: var(--surface-2); border-radius: 5px; padding: 2px 7px; }
+  .table-head, .table-row { grid-template-columns: 26px minmax(0, 1.25fr) 62px minmax(0, 1.35fr) minmax(0, 1.25fr); }
+  .table-row .now { font-family: "IBM Plex Mono", monospace; font-size: 12px; display: flex; flex-direction: column; font-variant-numeric: tabular-nums; }
+  .table-row small { color: var(--text-muted); font-family: "IBM Plex Mono", monospace; font-size: 10.5px; }
+  .final-pts { display: grid; grid-template-columns: 26px minmax(0, 1fr) 44px; align-items: center; gap: 8px; }
+  .range { position: relative; height: 14px; }
+  .range::before { content: ""; position: absolute; left: 0; right: 0; top: 6px; height: 2px; background: var(--surface-2); }
+  .range .span { position: absolute; top: 3px; height: 8px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 38%, var(--surface)); }
+  .range .mean { position: absolute; top: 1px; width: 2px; height: 12px; margin-left: -1px; background: var(--accent-strong); }
+  .range-key { display: inline-block; width: 18px; height: 8px; border-radius: 4px; margin-right: 5px; background: color-mix(in srgb, var(--accent) 38%, var(--surface)); }
+  .record-row { grid-template-columns: 52px minmax(0, 1fr) auto minmax(0, 1fr) 82px; }
+  .record-odds { grid-column: 2 / 5; max-width: 320px; width: 100%; justify-self: center; }
+
+  @media (max-width: 640px) {
+    .table-head { display: none; }
+    .table-row { grid-template-columns: 24px minmax(0, 1fr) 62px; grid-template-areas: "rank team now" "final final final" "odds odds odds"; row-gap: 6px; }
+    .table-row .rank { grid-area: rank; }
+    .table-row .team { grid-area: team; }
+    .table-row .now { grid-area: now; align-items: flex-end; }
+    .table-row .final-pts { grid-area: final; }
+    .table-row .odds { grid-area: odds; }
+    .match { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+    .side.away { flex-direction: row; justify-content: flex-start; text-align: left; }
+    .score { justify-self: center; }
+    .record-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+    .record-odds { grid-column: auto; }
+    .ng-delta { margin-left: 0; }
+  }
 </style>
 
 <div class="wrap">
   <header class="page">
-    <span class="eyebrow">Static Score Predictor &middot; Dixon-Coles MLE</span>
+    <span class="eyebrow">Score Predictor &middot; Dixon-Coles</span>
     <h1>Premier League 2026&ndash;27 Predictions</h1>
     <p class="subtitle">
-      Every one of the season's 380 fixtures, scored by Dixon-Coles attack/defense
-      models fit on expected goals and on actual goals, trained on 2021&ndash;22
-      through 2025&ndash;26 plus this season's results so far (exponential time
-      decay, &xi;=0.002/day). The fixture list itself is the real official
-      2026&ndash;27 schedule &mdash; not a simulated round robin.
+      Win, draw and loss odds and the likeliest scorelines, from attack and defense
+      ratings learned from five past seasons plus every result so far this season.
     </p>
     <div class="model-stats" id="modelStats"></div>
+    <div class="note-banner" id="modeNote" hidden></div>
     <div class="tabs" role="tablist">
-      <button type="button" id="tabFixtures" class="active" role="tab" aria-selected="true">Fixtures</button>
-      <button type="button" id="tabNext" role="tab" aria-selected="false" hidden>Next Gameweek</button>
+      <button type="button" id="tabNext" class="active" role="tab" aria-selected="true">Next Weeks</button>
+      <button type="button" id="tabFixtures" role="tab" aria-selected="false">All Fixtures</button>
       <button type="button" id="tabTable" role="tab" aria-selected="false">Projected Table</button>
       <button type="button" id="tabTrack" role="tab" aria-selected="false">Track Record</button>
     </div>
   </header>
 
-  <div class="toolbar" id="fixturesToolbar">
-    <input type="search" id="search" placeholder="Search a team&hellip;" aria-label="Search by team">
-    <select id="gwJump" aria-label="Jump to gameweek"></select>
-  </div>
-  <div class="legend" id="fixturesLegend">
-    <span><span class="dot" style="background:var(--home)"></span>Home win</span>
-    <span><span class="dot" style="background:var(--draw)"></span>Draw</span>
-    <span><span class="dot" style="background:var(--away)"></span>Away win</span>
-    <span><span class="baseline-flag" style="padding:1px 4px;">NEW</span>&nbsp;Newly promoted &mdash; rating blends the 18th-place baseline with this season's results</span>
-  </div>
+  <p class="empty-msg" id="loadError" hidden>The prediction data couldn&rsquo;t be loaded. Reload the page to try again.</p>
 
-  <main id="list"></main>
-  <p class="empty-msg" id="emptyMsg" hidden>No fixtures match &ldquo;<span id="emptyQuery"></span>&rdquo;.</p>
+  <section id="nextView">
+    <p class="table-note" style="padding-top:14px;">
+      Odds here are adjusted for players expected to miss each match, using Fantasy Premier
+      League injury and suspension news (return dates are applied match by match). The
+      adjustment is experimental: it only covers attack, its strength is an assumption, and
+      news gets less reliable the further ahead you look. A scoreline&rsquo;s percentage is
+      the chance of exactly that score, so even the likeliest one is usually unlikely.
+    </p>
+    <div id="nextList"></div>
+  </section>
+
+  <section id="fixturesView" hidden>
+    <div class="toolbar">
+      <input type="search" id="search" placeholder="Search a team&hellip;" aria-label="Search by team">
+      <select id="gwJump" aria-label="Jump to gameweek"></select>
+    </div>
+    <div class="legend">
+      <span><span class="dot" style="background:var(--home)"></span>Home win</span>
+      <span><span class="dot" style="background:var(--draw)"></span>Draw</span>
+      <span><span class="dot" style="background:var(--away)"></span>Away win</span>
+      <span><span class="baseline-flag">NEW</span>&nbsp;Newly promoted</span>
+    </div>
+    <p class="table-note" style="padding-top:0;">
+      Played matches show the real score, with the winner the model picked and the odds it gave
+      <em>before</em> that gameweek. Upcoming matches here are not injury-adjusted.
+    </p>
+    <div id="list"></div>
+    <p class="empty-msg" id="emptyMsg" hidden>No fixtures match &ldquo;<span id="emptyQuery"></span>&rdquo;.</p>
+  </section>
 
   <section id="tableView" hidden>
-    <div class="legend" style="padding-top:0;">
-      <span><span class="dot" style="background:var(--zone-top4)"></span>Champions League (top 4)</span>
-      <span><span class="dot" style="background:var(--zone-releg)"></span>Relegation (bottom 3)</span>
+    <div class="legend" style="padding-top:14px;">
+      <span><span class="dot" style="background:var(--zone-top4)"></span>Projected top 4</span>
+      <span><span class="dot" style="background:var(--zone-releg)"></span>Projected bottom 3</span>
+      <span><span class="range-key"></span>80% range of final points, with the average marked</span>
     </div>
     <div class="table-wrap">
       <div class="table-head">
-        <span>#</span><span>Team</span><span>Pts</span><span>GD</span><span>Avg. pos</span><span>Odds (Title / Top&nbsp;4 / Releg.)</span>
+        <span>#</span><span>Team</span><span>Now</span><span>Final points</span><span>Title / Top 4 / Relegation</span>
       </div>
       <div id="tableBody"></div>
     </div>
-    <p class="table-note">
-      Projected by simulating the remaining Dixon-Coles score distribution for
-      all 380 fixtures 20,000 times and averaging the resulting final tables
-      &mdash; not a single deterministic outcome. "Avg. pos" is the mean finishing
-      position across simulations, which is why it's fractional.
-    </p>
-  </section>
-
-  <section id="nextView" hidden>
-    <p class="subtitle" style="max-width:66ch; padding-bottom:6px;">
-      Gameweek <strong id="ngEvent"></strong>, shown as the model normally predicts it and
-      adjusted for players expected to miss it (injuries, suspensions, doubts), using live
-      news from the free Fantasy Premier League API as of <span id="ngStamp"></span>.
-    </p>
-    <p class="table-note" style="padding-top:0;">
-      Experimental. Only attack is adjusted (missing defenders and goalkeepers aren't
-      modelled), and it assumes a substitute replaces half of a missing player's output.
-      This season's matches are consistent with that but too few to pin it down, and
-      unlike the rest of the model it can't be backtested on past seasons, because
-      no free source keeps historical injury news.
-    </p>
-    <div class="ng-banner" id="ngBanner" hidden></div>
-    <div id="ngList"></div>
+    <p class="table-note" id="tableNote"></p>
   </section>
 
   <section id="trackView" hidden>
-    <p class="subtitle" style="max-width:66ch; padding-bottom:14px;">
-      What this model would have called <em>before</em> the season kicked off,
-      checked against what actually happened &mdash; a separate fit using only
-      prior-season data, so it never saw these results while fitting. This is
-      not the same model behind the Fixtures tab, which already folds these
-      results back in to rate teams for upcoming matches.
+    <p class="subtitle" style="padding:14px 0 4px;">
+      For each gameweek the model was refit using only matches played before it, then
+      graded against what happened, so it never saw a result it&rsquo;s scored on.
     </p>
     <div class="model-stats" id="trackStats"></div>
-    <div id="trackList" style="margin-top:18px;"></div>
+    <p class="table-note" style="padding-top:10px;">
+      <b>result</b>: the most likely of home win, draw or away win happened.
+      <b>exact</b>: the single likeliest score was the final score.
+      <b>top 3</b>: the final score was one of the three likeliest.
+    </p>
+    <div id="trackList"></div>
   </section>
 
   <footer class="page">
-    Model: home advantage and low-score correlation (&rho;) fitted by maximum
-    likelihood. Coventry and Hull (no recent top-flight data) start from the
-    average attack/defense strength of each training season's 18th-place
-    finisher, and their own results this season are blended in as they
-    accumulate. Fixture list cross-checked against recorded 2026&ndash;27
-    results for gameweeks 1&ndash;2 (exact match). Source data:
+    Two Dixon-Coles models (one fit on expected goals, one on actual goals) averaged, with
+    recent matches weighted more (decay 0.002 per day). Newly promoted clubs start from a
+    typical 18th-placed team and shift toward their own results as they play. Settings
+    were chosen by testing on past seasons. Football is very random: expect to call about
+    half of results right and about one exact score in nine. Data:
     <a href="https://www.football-data.co.uk/englandm.php" target="_blank" rel="noopener">football-data.co.uk</a>,
-    <a href="https://understat.com" target="_blank" rel="noopener">Understat</a> (xG) and the
-    <a href="https://fantasy.premierleague.com" target="_blank" rel="noopener">Fantasy Premier League</a> API (availability).
+    <a href="https://understat.com" target="_blank" rel="noopener">Understat</a> and the
+    <a href="https://fantasy.premierleague.com" target="_blank" rel="noopener">Fantasy Premier League</a>.
   </footer>
 </div>
 
 <script>
 (async function () {
-  const [predRes, tableRes, trackRes, nextData] = await Promise.all([
-    fetch("predictions.json"),
-    fetch("table.json"),
-    fetch("track_record.json"),
-    // optional: the Next Gameweek tab simply stays hidden if this is missing
-    fetch("next_gameweek.json").then((r) => (r.ok ? r.json() : null)).catch(() => null),
-  ]);
-  const rows = await predRes.json();
-  const table = await tableRes.json();
-  const track = await trackRes.json();
+  const $ = (id) => document.getElementById(id);
 
-  const byGw = new Map();
-  for (const r of rows) {
-    if (!byGw.has(r.gw)) byGw.set(r.gw, []);
-    byGw.get(r.gw).push(r);
-  }
-  const gws = [...byGw.keys()].sort((a, b) => a - b);
-
-  // model stats strip
-  const homeAdvWinRate = rows.length
-    ? (rows.reduce((s, r) => s + r.ph, 0) / rows.length).toFixed(1)
-    : "-";
-  const stats = [
-    ["Fixtures", rows.length],
-    ["Gameweeks", gws.length],
-    ["Avg. home win", homeAdvWinRate + "%"],
-    ["Training seasons", "5"],
-  ];
-  document.getElementById("modelStats").innerHTML = stats.map(
-    ([label, value]) => `<div class="stat"><span class="label">${label}</span><span class="value">${value}</span></div>`
-  ).join("");
-
-  function fmtDate(iso) {
-    if (!iso) return "";
-    const d = new Date(iso + "T00:00:00");
-    return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-  }
-
-  function matchRow(r) {
-    const el = document.createElement("div");
-    el.className = "match";
-    el.dataset.teams = (r.h + " " + r.a + " " + r.hc + " " + r.ac).toLowerCase();
-    el.innerHTML = `
-      <span class="date">${fmtDate(r.date)}</span>
-      <span class="side home">
-        <span class="code">${r.hc}</span>
-        <span class="name">${r.h}</span>
-        ${r.hb ? '<span class="baseline-flag" title="Newly promoted — rating blends the 18th-place baseline with this season’s results">NEW</span>' : ""}
-      </span>
-      <span class="score">${r.score}</span>
-      <span class="side away">
-        <span class="code">${r.ac}</span>
-        <span class="name">${r.a}</span>
-        ${r.ab ? '<span class="baseline-flag" title="Newly promoted — rating blends the 18th-place baseline with this season’s results">NEW</span>' : ""}
-      </span>
-      <span class="probs">
-        <span class="bar">
-          <span class="h" style="width:${r.ph}%"></span>
-          <span class="d" style="width:${r.pd}%"></span>
-          <span class="a" style="width:${r.pa}%"></span>
-        </span>
-        <span class="problabels">
-          <span title="${r.h} win"><b>${r.ph.toFixed(0)}</b>H</span>
-          <span title="Draw"><b>${r.pd.toFixed(0)}</b>D</span>
-          <span title="${r.a} win"><b>${r.pa.toFixed(0)}</b>A</span>
-        </span>
-      </span>
-    `;
-    return el;
-  }
-
-  const list = document.getElementById("list");
-  const frag = document.createDocumentFragment();
-  for (const gw of gws) {
-    const matches = byGw.get(gw);
-    const details = document.createElement("details");
-    details.className = "gw";
-    details.id = "gw-" + gw;
-    if (gw === 1) details.open = true;
-
-    const dates = matches.map((m) => m.date).sort();
-    const summary = document.createElement("summary");
-    summary.innerHTML = `<span class="gwnum">Gameweek ${gw}</span><span class="gwdate">${fmtDate(dates[0])}${dates[0] !== dates[dates.length - 1] ? " – " + fmtDate(dates[dates.length - 1]) : ""}</span><span class="chev"></span>`;
-    details.appendChild(summary);
-
-    for (const m of matches) details.appendChild(matchRow(m));
-    frag.appendChild(details);
-  }
-  list.appendChild(frag);
-
-  // gameweek jump
-  const gwJump = document.getElementById("gwJump");
-  gwJump.innerHTML = `<option value="">Jump to gameweek&hellip;</option>` +
-    gws.map((gw) => `<option value="${gw}">GW ${gw}</option>`).join("");
-  gwJump.addEventListener("change", () => {
-    if (!gwJump.value) return;
-    const target = document.getElementById("gw-" + gwJump.value);
-    if (target) {
-      target.open = true;
-      target.scrollIntoView({ behavior: "smooth", block: "start" });
+  // tabs work even if data fails to load
+  const views = { next: ["tabNext", "nextView"], fixtures: ["tabFixtures", "fixturesView"],
+                  table: ["tabTable", "tableView"], track: ["tabTrack", "trackView"] };
+  function showView(name) {
+    for (const [key, [tabId, viewId]] of Object.entries(views)) {
+      const active = key === name;
+      $(tabId).classList.toggle("active", active);
+      $(tabId).setAttribute("aria-selected", String(active));
+      $(viewId).hidden = !active;
     }
-    gwJump.value = "";
-  });
-
-  // search filter
-  const search = document.getElementById("search");
-  const emptyMsg = document.getElementById("emptyMsg");
-  const emptyQuery = document.getElementById("emptyQuery");
-  function applySearch() {
-    const q = search.value.trim().toLowerCase();
-    let anyVisible = false;
-    for (const gw of gws) {
-      const details = document.getElementById("gw-" + gw);
-      let groupHasMatch = false;
-      details.querySelectorAll(".match").forEach((row) => {
-        const match = !q || row.dataset.teams.includes(q);
-        row.hidden = !match;
-        if (match) groupHasMatch = true;
-      });
-      details.hidden = !groupHasMatch;
-      if (groupHasMatch) {
-        anyVisible = true;
-        if (q) details.open = true;
-      }
-    }
-    emptyMsg.hidden = anyVisible || !q;
-    emptyQuery.textContent = search.value.trim();
   }
-  search.addEventListener("input", applySearch);
+  for (const [key, [tabId]] of Object.entries(views)) $(tabId).addEventListener("click", () => showView(key));
 
-  // projected table
-  const n = table.length;
-  const tableBody = document.getElementById("tableBody");
-  const tfrag = document.createDocumentFragment();
-  for (const t of table) {
-    const row = document.createElement("div");
-    row.className = "table-row";
-    if (t.rank <= 4) row.classList.add("zone-top4");
-    if (t.rank > n - 3) row.classList.add("zone-releg");
-    row.innerHTML = `
-      <span class="rank">${t.rank}</span>
-      <span class="team">
-        <span class="code">${t.code}</span>
-        <span class="name">${t.team}</span>
-        ${t.new ? '<span class="baseline-flag" title="Newly promoted — rating blends the 18th-place baseline with this season’s results">NEW</span>' : ""}
-      </span>
-      <span class="pts">${t.pts}</span>
-      <span class="gd">${t.gd > 0 ? "+" : ""}${t.gd}</span>
-      <span class="pos">${t.pos.toFixed(2)}</span>
-      <span class="odds">
-        <span class="chip title ${t.title >= 0.5 ? "on" : ""}">${t.title >= 0.1 ? t.title.toFixed(1) : "<0.1"}% title</span>
-        <span class="chip top4 ${t.top4 >= 0.5 ? "on" : ""}">${t.top4.toFixed(1)}% top4</span>
-        <span class="chip releg ${t.releg >= 0.5 ? "on" : ""}">${t.releg.toFixed(1)}% releg.</span>
-      </span>
-    `;
-    tfrag.appendChild(row);
+  let meta, rows, table, track, outlook;
+  try {
+    [meta, rows, table, track, outlook] = await Promise.all(
+      ["meta", "predictions", "table", "track_record", "outlook"].map(async (name) => {
+        const res = await fetch(name + ".json");
+        if (!res.ok) throw new Error(name);
+        return res.json();
+      }));
+  } catch (err) {
+    $("loadError").hidden = false;
+    console.error(err);
+    return;
   }
-  tableBody.appendChild(tfrag);
 
-  // track record
+  // names and news come from outside sources: always escape before innerHTML
+  const esc = (v) => String(v).replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const day = (iso) => iso ? new Date(iso + "T00:00:00").toLocaleDateString(undefined, { day: "numeric", month: "short" }) : "TBC";
+  const stat = ([label, value]) => `<div class="stat"><span class="label">${label}</span><span class="value">${value}</span></div>`;
+
   const s = track.summary;
-  document.getElementById("trackStats").innerHTML = [
-    ["Matches so far", `${s.n} (GW ${s.gws_covered[0]}–${s.gws_covered[s.gws_covered.length - 1]})`],
-    ["Result accuracy", `${s.result_acc}%`],
-    ["vs. naive baseline", `${s.naive_result_acc}%`],
-    ["Log loss (lower better)", `${s.log_loss} / ${s.naive_log_loss}`],
-  ].map(([label, value]) => `<div class="stat"><span class="label">${label}</span><span class="value">${value}</span></div>`).join("");
-
-  const trackByGw = new Map();
-  for (const r of track.matches) {
-    if (!trackByGw.has(r.gw)) trackByGw.set(r.gw, []);
-    trackByGw.get(r.gw).push(r);
+  $("modelStats").innerHTML = [
+    ["Results up to", day(meta.latest_result)],
+    ["Matches played", `${meta.matches_played} / ${rows.length}`],
+    ["Results called", `${s.result_acc.toFixed(0)}%`],
+    ["Next gameweek", meta.next_gw ?? "—"],
+  ].map(stat).join("");
+  if (!meta.understat_history) {
+    $("modeNote").hidden = false;
+    $("modeNote").textContent = "Understat was unavailable for this update, so past seasons are fitted on actual goals only (this season’s expected goals are still used). In tests on past seasons this made little difference to accuracy.";
   }
-  const trackGws = [...trackByGw.keys()].sort((a, b) => b - a); // most recent gameweek first
-  const trackFrag = document.createDocumentFragment();
-  for (const gw of trackGws) {
-    const matches = trackByGw.get(gw);
-    const details = document.createElement("details");
-    details.className = "gw";
-    details.open = true;
-    const dates = matches.map((m) => m.date).sort();
-    const summary = document.createElement("summary");
-    summary.innerHTML = `<span class="gwnum">Gameweek ${gw}</span><span class="gwdate">${fmtDate(dates[0])}${dates[0] !== dates[dates.length - 1] ? " – " + fmtDate(dates[dates.length - 1]) : ""}</span><span class="chev"></span>`;
-    details.appendChild(summary);
-    for (const r of matches) {
-      const row = document.createElement("div");
-      row.className = "record-row";
-      row.innerHTML = `
-        <span class="date">${fmtDate(r.date)}</span>
-        <span class="side home"><span class="code">${r.hc}</span><span class="name">${r.h}</span></span>
-        <span class="score-compare">
-          <span class="box actual"><span class="lbl">ACTUAL</span><span class="val">${r.actual}</span></span>
-          <span class="arrow">vs</span>
-          <span class="box pred"><span class="lbl">CALLED</span><span class="val">${r.pred}</span></span>
-        </span>
-        <span class="side away"><span class="code">${r.ac}</span><span class="name">${r.a}</span></span>
-        <span class="hitchips">
-          <span class="hitchip ${r.result_hit ? "hit" : "miss"}">${r.result_hit ? "✓" : "✗"} result</span>
-          <span class="hitchip ${r.exact_hit ? "hit" : "miss"}">${r.exact_hit ? "✓" : "✗"} exact</span>
-        </span>
-      `;
-      details.appendChild(row);
-    }
-    trackFrag.appendChild(details);
-  }
-  document.getElementById("trackList").appendChild(trackFrag);
 
-  // next gameweek (injury-adjusted)
-  const tabNext = document.getElementById("tabNext");
-  if (nextData && nextData.fixtures.length) {
-    tabNext.hidden = false;
-    document.getElementById("ngEvent").textContent = nextData.event;
-    document.getElementById("ngStamp").textContent = new Date(nextData.generated)
-      .toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-    if (nextData.mode.includes("development")) {
-      const banner = document.getElementById("ngBanner");
-      banner.hidden = false;
-      banner.textContent = "Development data from a simplified goals-only model, not the published model.";
-    }
-    const signed = (v) => (v > 0 ? "+" : v < 0 ? "&minus;" : "") + Math.abs(v).toFixed(1);
-    const ngFrag = document.createDocumentFragment();
-    for (const f of nextData.fixtures) {
+  const flag = (on) => on ? '<span class="baseline-flag" title="Newly promoted">NEW</span>' : "";
+  const side = (cls, code, name, isNew) =>
+    `<span class="side ${cls}"><span class="code">${esc(code)}</span><span class="name">${esc(name)}</span>${flag(isNew)}</span>`;
+  const probs = (p, home, away) => `
+    <span class="probs">
+      <span class="bar"><span class="h" style="width:${p.ph}%"></span><span class="d" style="width:${p.pd}%"></span><span class="a" style="width:${p.pa}%"></span></span>
+      <span class="problabels">
+        <span title="${esc(home)} win"><b>${p.ph.toFixed(0)}</b>H</span>
+        <span title="Draw"><b>${p.pd.toFixed(0)}</b>D</span>
+        <span title="${esc(away)} win"><b>${p.pa.toFixed(0)}</b>A</span>
+      </span>
+    </span>`;
+  const scoreChips = (top) => top.map(([sc, pc]) => `<span class="sc"><b>${sc}</b> ${pc.toFixed(0)}%</span>`).join("");
+  const group = (title, dates, open) => {
+    const d = document.createElement("details");
+    d.className = "gw";
+    d.open = open;
+    const sorted = dates.filter(Boolean).sort();
+    const span = !sorted.length ? "TBC" : day(sorted[0]) + (sorted[0] !== sorted.at(-1) ? " – " + day(sorted.at(-1)) : "");
+    d.innerHTML = `<summary><span class="gwnum">${title}</span><span class="gwdate">${span}</span><span class="chev"></span></summary>`;
+    return d;
+  };
+
+  // next weeks
+  outlook.weeks.forEach((week, i) => {
+    const box = group(`Gameweek ${week.gw}`, week.fixtures.map((f) => f.date), i === 0);
+    for (const f of week.fixtures) {
+      const a = f.adjusted;
+      const when = f.kickoff ? new Date(f.kickoff).toLocaleString(undefined, { weekday: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : day(f.date);
+      const out = (code, players, share) => players.length
+        ? `<span><b>${esc(code)}</b> missing ${share.toFixed(0)}% of attack: ` + players.map((p) =>
+            `<span title="${esc(p.news)}">${esc(p.name)}${p.p_out < 1 ? " (" + Math.round(p.p_out * 100) + "% to miss)" : ""}</span>`).join(", ") + "</span>"
+        : "";
+      const shift = a.ph - f.base.ph;
+      const delta = Math.abs(shift) >= 1
+        ? `<span class="ng-delta ${shift > 0 ? "up" : "down"}" title="Change caused by the injury adjustment">home win ${shift > 0 ? "+" : "&minus;"}${Math.abs(shift).toFixed(0)} pts from absences</span>` : "";
       const card = document.createElement("div");
       card.className = "ng-card";
-      const a = f.adjusted, b = f.base;
-      const when = f.kickoff
-        ? new Date(f.kickoff).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" })
-        : "";
-      const absent = (code, players, pct) => players.length
-        ? `<span><b>${code}</b> missing ${pct.toFixed(0)}% of attack: ` +
-          players.map((p) => `${p.name} (${p.p_out >= 1 ? "out" : Math.round(p.p_out * 100) + "% to miss"}, ${(p.share * 100).toFixed(0)}%)`).join(", ") + `</span>`
-        : "";
-      const shift = a.ph - b.ph;
-      const delta = Math.abs(shift) >= 0.5
-        ? `<span class="ng-delta ${shift > 0 ? "up" : "down"}">home win ${signed(shift)} pts vs. unadjusted</span>`
-        : "";
       card.innerHTML = `
         <div class="match">
           <span class="date">${when}</span>
-          <span class="side home"><span class="code">${f.hc}</span><span class="name">${f.home}</span></span>
-          <span class="ng-score"><span class="score">${a.score}</span>${a.score !== b.score ? `<span class="ng-was">was ${b.score}</span>` : ""}</span>
-          <span class="side away"><span class="code">${f.ac}</span><span class="name">${f.away}</span></span>
-          <span class="probs">
-            <span class="bar">
-              <span class="h" style="width:${a.ph}%"></span>
-              <span class="d" style="width:${a.pd}%"></span>
-              <span class="a" style="width:${a.pa}%"></span>
-            </span>
-            <span class="problabels">
-              <span title="${f.home} win"><b>${a.ph.toFixed(0)}</b>H</span>
-              <span title="Draw"><b>${a.pd.toFixed(0)}</b>D</span>
-              <span title="${f.away} win"><b>${a.pa.toFixed(0)}</b>A</span>
-            </span>
-          </span>
+          ${side("home", f.hc, f.home)}
+          <span class="ng-score"><span class="score">${a.score}</span><span class="ng-was">${a.top[0][1].toFixed(0)}% chance</span></span>
+          ${side("away", f.ac, f.away)}
+          ${probs(a, f.home, f.away)}
         </div>
-        ${(f.home_players.length || f.away_players.length || delta) ? `<div class="ng-notes">
-          ${absent(f.hc, f.home_players, f.home_missing)}${absent(f.ac, f.away_players, f.away_missing)}${delta}
-        </div>` : ""}
-      `;
-      ngFrag.appendChild(card);
+        <div class="ng-notes"><span class="scores">Likeliest ${scoreChips(a.top)}</span>${delta}</div>
+        ${f.home_players.length || f.away_players.length ? `<div class="ng-notes">${out(f.hc, f.home_players, f.home_missing)}${out(f.ac, f.away_players, f.away_missing)}</div>` : ""}`;
+      box.appendChild(card);
     }
-    document.getElementById("ngList").appendChild(ngFrag);
+    $("nextList").appendChild(box);
+  });
+
+  // all fixtures
+  const byGw = new Map();
+  for (const r of rows) (byGw.get(r.gw) ?? byGw.set(r.gw, []).get(r.gw)).push(r);
+  const gws = [...byGw.keys()].sort((a, b) => a - b);
+  const gwName = (gw) => gw ? `Gameweek ${gw}` : "Postponed";
+  const outcome = (h, a) => h > a ? "ph" : h < a ? "pa" : "pd";
+  for (const gw of gws) {
+    const matches = byGw.get(gw);
+    const box = group(gwName(gw), matches.map((m) => m.date), gw === meta.next_gw);
+    box.id = "gw-" + gw;
+    for (const r of matches) {
+      const el = document.createElement("div");
+      el.className = "match";
+      el.dataset.teams = `${r.h} ${r.a} ${r.hc} ${r.ac}`.toLowerCase();
+      let middle;
+      if (r.played) {
+        const favourite = ["ph", "pd", "pa"].reduce((x, y) => r[y] > r[x] ? y : x);
+        const [h, a] = r.actual.split("-").map(Number);
+        const hit = favourite === outcome(h, a);
+        middle = `<span class="ng-score"><span class="score final">${r.actual}</span><span class="ng-was">picked ${favourite === "ph" ? esc(r.hc) + " win" : favourite === "pa" ? esc(r.ac) + " win" : "draw"} ${hit ? '<span class="yes" title="Result called correctly">✓</span>' : '<span class="no" title="Result called wrong">✗</span>'}</span></span>`;
+      } else {
+        middle = `<span class="ng-score" title="Likeliest scores: ${r.top.map(([sc, pc]) => sc + " " + pc.toFixed(0) + "%").join(", ")}"><span class="score">${r.score}</span><span class="ng-was">${r.top[0][1].toFixed(0)}% chance</span></span>`;
+      }
+      el.innerHTML = `<span class="date">${day(r.date)}</span>${side("home", r.hc, r.h, r.hb)}${middle}${side("away", r.ac, r.a, r.ab)}${probs(r, r.h, r.a)}`;
+      box.appendChild(el);
+    }
+    $("list").appendChild(box);
   }
 
-  // tab switching
-  const views = {
-    fixtures: { tab: document.getElementById("tabFixtures"),
-                els: [document.getElementById("fixturesToolbar"), document.getElementById("fixturesLegend"), list] },
-    next:     { tab: tabNext, els: [document.getElementById("nextView")] },
-    table:    { tab: document.getElementById("tabTable"), els: [document.getElementById("tableView")] },
-    track:    { tab: document.getElementById("tabTrack"), els: [document.getElementById("trackView")] },
-  };
-  function showView(name) {
-    for (const [key, v] of Object.entries(views)) {
-      const active = key === name;
-      v.tab.classList.toggle("active", active);
-      v.tab.setAttribute("aria-selected", active ? "true" : "false");
-      for (const el of v.els) el.hidden = !active;
+  const jump = $("gwJump");
+  jump.innerHTML = '<option value="">Jump to gameweek&hellip;</option>' + gws.map((gw) => `<option value="${gw}">${gwName(gw)}</option>`).join("");
+  jump.addEventListener("change", () => {
+    const target = $("gw-" + jump.value);
+    if (target) { target.open = true; target.scrollIntoView({ behavior: "smooth", block: "start" }); }
+    jump.value = "";
+  });
+
+  const search = $("search");
+  search.addEventListener("input", () => {
+    const q = search.value.trim().toLowerCase();
+    let any = false;
+    for (const gw of gws) {
+      const box = $("gw-" + gw);
+      let found = false;
+      for (const row of box.querySelectorAll(".match")) {
+        row.hidden = Boolean(q) && !row.dataset.teams.includes(q);
+        found ||= !row.hidden;
+      }
+      box.hidden = !found;
+      if (q && found) box.open = true;
+      any ||= found;
     }
-    if (name === "fixtures") applySearch(); else emptyMsg.hidden = true;
+    $("emptyMsg").hidden = any;
+    $("emptyQuery").textContent = search.value.trim();
+  });
+
+  // projected table
+  const low = Math.min(...table.map((t) => t.lo)), high = Math.max(...table.map((t) => t.hi));
+  const at = (v) => ((v - low) / (high - low) * 100).toFixed(1);
+  const odds = (v) => v === 0 ? "0%" : v < 1 ? "<1%" : v > 99 && v < 100 ? ">99%" : v.toFixed(0) + "%";
+  for (const t of table) {
+    const row = document.createElement("div");
+    row.className = "table-row" + (t.rank <= 4 ? " zone-top4" : "") + (t.rank > table.length - 3 ? " zone-releg" : "");
+    row.innerHTML = `
+      <span class="rank">${t.rank}</span>
+      <span class="team"><span class="code">${esc(t.code)}</span><span class="name">${esc(t.team)}</span>${flag(t.new)}</span>
+      <span class="now" title="${t.now_pts} points from ${t.played} matches, currently position ${t.now_pos}"><span><b>${t.now_pts}</b> pts</span><small>${t.now_pos}${["th", "st", "nd", "rd"][t.now_pos % 10 <= 3 && (t.now_pos < 11 || t.now_pos > 13) ? t.now_pos % 10 : 0]} now</small></span>
+      <span class="final-pts">
+        <span class="pts">${t.pts.toFixed(0)}</span>
+        <span class="range" title="80% range: ${t.lo} to ${t.hi} points">
+          <span class="span" style="left:${at(t.lo)}%; width:${at(t.hi) - at(t.lo)}%"></span>
+          <span class="mean" style="left:${at(t.pts)}%"></span>
+        </span>
+        <small>${t.lo}&ndash;${t.hi}</small>
+      </span>
+      <span class="odds">
+        <span class="chip title ${t.title >= 5 ? "on" : ""}">title ${odds(t.title)}</span>
+        <span class="chip top4 ${t.top4 >= 20 ? "on" : ""}">top 4 ${odds(t.top4)}</span>
+        <span class="chip releg ${t.releg >= 10 ? "on" : ""}">releg. ${odds(t.releg)}</span>
+      </span>`;
+    $("tableBody").appendChild(row);
   }
-  for (const [key, v] of Object.entries(views)) v.tab.addEventListener("click", () => showView(key));
+  $("tableNote").textContent = `The ${meta.matches_played} real results so far are locked in, and the other ${rows.length - meta.matches_played} matches are simulated 20,000 times, allowing for uncertainty about how strong each team really is. In tests from this stage of past seasons, about 8 in 10 teams finished inside their range. Injuries aren’t included here.`;
+
+  // track record
+  $("trackStats").innerHTML = [
+    ["Result right", `${s.result_hits} / ${s.n} (${s.result_acc.toFixed(0)}%)`],
+    ["Always saying home win", `${s.naive_result_acc.toFixed(0)}%`],
+    ["Exact score", `${s.exact_hits} (${s.exact_acc.toFixed(0)}%)`],
+    ["Score in top 3", `${s.top3_acc.toFixed(0)}%`],
+    ["Log loss vs. naive (lower wins)", `${s.log_loss} vs ${s.naive_log_loss}`],
+  ].map(stat).join("");
+  const trackGws = [...new Set(track.matches.map((m) => m.gw))].sort((a, b) => b - a);
+  trackGws.forEach((gw, i) => {
+    const matches = track.matches.filter((m) => m.gw === gw);
+    const right = matches.filter((m) => m.result_hit).length;
+    const box = group(`Gameweek ${gw} · ${right}/${matches.length} results`, matches.map((m) => m.date), i === 0);
+    for (const r of matches) {
+      const chip = (ok, label) => `<span class="hitchip ${ok ? "hit" : "miss"}">${ok ? "✓" : "✗"} ${label}</span>`;
+      const row = document.createElement("div");
+      row.className = "record-row";
+      row.innerHTML = `
+        <span class="date">${day(r.date)}</span>
+        ${side("home", r.hc, r.h)}
+        <span class="score-compare">
+          <span class="box actual"><span class="lbl">ACTUAL</span><span class="val">${r.actual}</span></span>
+          <span class="box pred"><span class="lbl">LIKELIEST</span><span class="val">${r.pred}</span></span>
+        </span>
+        ${side("away", r.ac, r.a)}
+        <span class="hitchips">${chip(r.result_hit, "result")}${chip(r.exact_hit, "exact")}${chip(r.top3_hit, "top 3")}</span>
+        <span class="record-odds">${probs(r, r.h, r.a)}</span>`;
+      box.appendChild(row);
+    }
+    $("trackList").appendChild(box);
+  });
 })();
 </script>

@@ -1,20 +1,13 @@
 """
 Static Premier League Score Predictor
 ======================================
-Dixon-Coles maximum-likelihood attack/defense model fit on the last three
-completed Premier League seasons (see TRAIN_SEASON_CODES below), used to predict
-the most probable scoreline and outcome probabilities for all 380 fixtures
-of the 2026-27 season.
+The core model: Dixon-Coles maximum-likelihood attack/defense ratings fit on
+the completed seasons in TRAIN_SEASON_CODES plus this season's matches so far,
+once on expected goals and once on actual goals, averaged.
 
-No external APIs beyond plain CSV downloads from football-data.co.uk (pandas
-reads the CSV URLs directly). Everything else -- fitting, simulation,
-fixture generation -- runs locally.
-
-Run:
-    python model.py
-
-Output:
-    predictions_2026_2027.csv
+Run the whole pipeline (predictions, projected table, track record, the next
+gameweeks, site data) with:
+    python update.py
 """
 
 import datetime as dt
@@ -22,8 +15,10 @@ import math
 
 import numpy as np
 import pandas as pd
+import requests
 from scipy.optimize import minimize
 
+from fpl import fetch_fpl, schedule
 from understat import fetch_understat_season
 
 # ---------------------------------------------------------------------------
@@ -38,10 +33,9 @@ TRAIN_SEASON_CODES = ["2122", "2223", "2324", "2425", "2526"]  # 2021-22 .. 2025
 CURRENT_SEASON_CODE = "2627"                    # 2026-27 (in progress)
 BASE_URL = "https://www.football-data.co.uk/mmz4281/{code}/E0.csv"
 
-XI = 0.002           # exponential time-decay rate (per day) -- tuned via
-                      # backtest.py against three prior seasons (2023-24,
-                      # 2024-25, 2025-26); the previous 0.0065 (a commonly
-                      # cited literature value) scored worse on all three
+XI = 0.002           # exponential time-decay rate (per day): best of 0.0005 to
+                      # 0.0065 across seven backtested seasons (2019-20 to
+                      # 2025-26); 0.0065, a commonly cited value, was worst
 MAX_GOALS = 6         # truncate scoreline grid at 6-6
 
 # Promoted clubs' ratings are pulled toward the 18th-place baseline with a
@@ -94,61 +88,23 @@ def attach_understat_xg(df: pd.DataFrame, code: str) -> pd.DataFrame:
     return merged
 
 
-def load_training_data(with_xg: bool = True) -> pd.DataFrame:
+def load_history(use_understat: bool = True) -> pd.DataFrame:
+    """The completed training seasons. Their xG comes from Understat; with
+    use_understat=False the HxG/AxG columns stay empty, so the xG-fit model
+    falls back to actual goals for these seasons."""
     frames = []
     for code in TRAIN_SEASON_CODES:
         season_df = load_season(code)
-        if with_xg:
+        if use_understat:
             season_df = attach_understat_xg(season_df, code)
         frames.append(season_df)
-
-    historical_teams = set()
-    for f in frames:
-        historical_teams |= set(f["HomeTeam"]) | set(f["AwayTeam"])
-
-    # Also train on the current (in-progress) season's played matches so far
-    # -- football-data.co.uk already publishes HxG/AxG for it directly, and
-    # the exponential time decay in DixonColes.fit will naturally weight
-    # these most heavily since they're the most recent matches available.
-    # Matches involving a club with no prior top-flight history (a fresh
-    # promotion) are left out of this first pass: the club has no rating yet,
-    # so the baseline is derived from the known clubs alone. They're brought
-    # back in a second, shrinkage-regularised fit -- see
-    # load_promoted_club_matches / build_model_and_fixtures.
-    current_played = load_season(CURRENT_SEASON_CODE, want_xg=True)
-    current_played = current_played[
-        current_played["HomeTeam"].isin(historical_teams)
-        & current_played["AwayTeam"].isin(historical_teams)
-    ]
-    frames.append(current_played)
-
-    data = pd.concat(frames, ignore_index=True)
-    data = data.sort_values("Date").reset_index(drop=True)
-    return data
+    return pd.concat(frames, ignore_index=True).sort_values("Date").reset_index(drop=True)
 
 
-def load_promoted_club_matches(historical_teams) -> pd.DataFrame:
-    """Played matches this season involving a club with no prior history."""
-    current_played = load_season(CURRENT_SEASON_CODE, want_xg=True)
-    unknown = ~(
-        current_played["HomeTeam"].isin(historical_teams)
-        & current_played["AwayTeam"].isin(historical_teams)
-    )
-    return current_played[unknown]
-
-
-def load_current_season_teams() -> list:
-    """Read the in-progress 2026-27 CSV purely to discover this season's
-    20-team membership (who was promoted/relegated), independent of how
-    many matches have been played so far."""
-    df = load_season(CURRENT_SEASON_CODE)
-    teams = sorted(set(df["HomeTeam"]) | set(df["AwayTeam"]))
-    if len(teams) != 20:
-        raise ValueError(
-            f"Expected 20 teams in {CURRENT_SEASON_CODE} season file, found "
-            f"{len(teams)}: {teams}"
-        )
-    return teams
+def load_current_season() -> pd.DataFrame:
+    """This season's played matches (football-data.co.uk includes their xG)."""
+    df = load_season(CURRENT_SEASON_CODE, want_xg=True)
+    return df.sort_values("Date").reset_index(drop=True)
 
 
 # ---------------------------------------------------------------------------
@@ -213,22 +169,27 @@ class DixonColes:
         return 1.0
 
     def _unpack(self, x):
+        """Parameter vector layout: n-1 free attack ratings, n defense ratings,
+        home advantage [, n-1 per-team home offsets], rho.
+
+        Only attack is constrained (sum(att) = 0), which is all identifiability
+        needs. Defense must stay free: its average is the league's overall
+        scoring level. Constraining both to sum to zero (an earlier bug) left
+        no intercept, so away goals were under-predicted and the offset got
+        absorbed into the ratings of old, lightly weighted teams."""
         n = self.n
         att_free = x[0:n - 1]
-        def_free = x[n - 1:2 * (n - 1)]
-        att = np.append(att_free, -att_free.sum())
-        deff = np.append(def_free, -def_free.sum())
-        # last team's att/def fixed so that sum(att) = 0, sum(def) = 0
+        att = np.append(att_free, -att_free.sum())  # last team: sum(att) = 0
+        deff = x[n - 1:2 * n - 1]
+        h = 2 * n - 1  # index of the home advantage term
 
         if self.team_home_adv:
-            home_base = x[2 * (n - 1)]
-            offset_free = x[2 * (n - 1) + 1:3 * (n - 1) + 1]
+            offset_free = x[h + 1:h + n]
             offset = np.append(offset_free, -offset_free.sum())
-            home_adv = home_base + offset  # per-team, averaging to home_base
-            rho = x[3 * (n - 1) + 1]
+            home_adv = x[h] + offset  # per-team, averaging to the base value
         else:
-            home_adv = x[2 * (n - 1)]  # single league-wide value
-            rho = x[2 * (n - 1) + 1]
+            home_adv = x[h]  # single league-wide value
+        rho = x[-1]
         return att, deff, home_adv, rho
 
     def _neg_log_likelihood(self, x, home_idx, away_idx, hg_fit, ag_fit, hg_actual, ag_actual, weights, l2,
@@ -252,10 +213,17 @@ class DixonColes:
         # independent Poisson predicts), so it's evaluated against the
         # *actual* final score, not xG -- xG values are essentially never
         # exactly 0 or 1, which would make the correction a no-op.
-        tau = np.array([
-            self._tau(x_, y_, l_, m_, rho)
-            for x_, y_, l_, m_ in zip(hg_actual, ag_actual, lam, mu)
-        ])
+        # (vectorised form of _tau: this runs thousands of times per fit)
+        tau = np.ones_like(lam)
+        low = (hg_actual <= 1) & (ag_actual <= 1)
+        m00 = low & (hg_actual == 0) & (ag_actual == 0)
+        m01 = low & (hg_actual == 0) & (ag_actual == 1)
+        m10 = low & (hg_actual == 1) & (ag_actual == 0)
+        m11 = low & (hg_actual == 1) & (ag_actual == 1)
+        tau[m00] = 1 - lam[m00] * mu[m00] * rho
+        tau[m01] = 1 + lam[m01] * rho
+        tau[m10] = 1 + mu[m10] * rho
+        tau[m11] = 1 - rho
         tau = np.clip(tau, 1e-10, None)  # guard against invalid rho region
         ll = ll + np.log(tau)
 
@@ -266,7 +234,7 @@ class DixonColes:
         # for teams with fewer heavily-weighted matches; this pulls extreme
         # ratings back in, trading a little bias for less variance.
         if l2 > 0:
-            nll += l2 * (np.sum(att ** 2) + np.sum(deff ** 2))
+            nll += l2 * (np.sum(att ** 2) + np.sum((deff - deff.mean()) ** 2))
 
         # Gaussian prior pulling specific teams toward given (att, def) values
         # -- used for promoted clubs, whose own few matches are blended with
@@ -311,19 +279,12 @@ class DixonColes:
             )
 
         n = self.n
-        if self.team_home_adv:
-            n_params = 3 * (n - 1) + 2
-        else:
-            n_params = 2 * (n - 1) + 2
-        x0 = np.zeros(n_params)
-        x0[2 * (n - 1)] = 0.25   # home_adv (base, if per-team) start
-        rho_idx = n_params - 1
-        x0[rho_idx] = 0.0  # rho start
+        n_ratings = 2 * n - 1  # n-1 free attack + n defense (see _unpack)
+        x0 = np.zeros(n_ratings + (n if self.team_home_adv else 1) + 1)
+        x0[n_ratings] = 0.25   # home_adv (base, if per-team) start; rho starts at 0
 
-        if self.team_home_adv:
-            bounds = [(-3, 3)] * (2 * (n - 1)) + [(-2, 2)] + [(-1.5, 1.5)] * (n - 1) + [(-0.4, 0.4)]
-        else:
-            bounds = [(-3, 3)] * (2 * (n - 1)) + [(-2, 2), (-0.4, 0.4)]
+        offsets = [(-1.5, 1.5)] * (n - 1) if self.team_home_adv else []
+        bounds = [(-3, 3)] * n_ratings + [(-2, 2)] + offsets + [(-0.4, 0.4)]
 
         res = minimize(
             self._neg_log_likelihood,
@@ -432,7 +393,7 @@ def eighteenth_place_baseline(training_data: pd.DataFrame, model: DixonColes, ne
 
 
 # ---------------------------------------------------------------------------
-# 5. Real fixture list (official 2026-27 schedule, snapshotted locally)
+# 5. Real fixture list (live official schedule; local snapshot as fallback)
 # ---------------------------------------------------------------------------
 
 FIXTURES_FILE = "fixtures_2026_27_raw.json"
@@ -463,15 +424,19 @@ SLUG_TO_TEAM = {
 }
 
 
-def load_real_fixtures(path: str = FIXTURES_FILE) -> pd.DataFrame:
-    """Load the official 2026-27 fixture list (380 matches, real matchweeks
-    and dates), snapshotted to a local JSON file so the pipeline stays
-    self-contained and doesn't depend on scraping a live page each run.
+def load_real_fixtures() -> pd.DataFrame:
+    """The official 380 fixtures with current gameweeks and dates, live from
+    the FPL API (so TV reschedules and postponements are picked up). Falls
+    back to the snapshot saved in September if the API is unreachable."""
+    try:
+        return schedule(*fetch_fpl())
+    except requests.RequestException as e:
+        print(f"  warning: FPL schedule unavailable ({e}); using the September snapshot, "
+              f"whose dates may be out of date")
+        return load_snapshot_fixtures()
 
-    The file was built once from the official schedule and cross-checked
-    against already-played 2026-27 results from football-data.co.uk (exact
-    match for gameweeks 1-2) -- see README for provenance.
-    """
+
+def load_snapshot_fixtures(path: str = FIXTURES_FILE) -> pd.DataFrame:
     with open(path) as f:
         raw = pd.DataFrame(pd.read_json(f))
     raw["HomeTeam"] = raw["home"].map(SLUG_TO_TEAM)
@@ -483,144 +448,117 @@ def load_real_fixtures(path: str = FIXTURES_FILE) -> pd.DataFrame:
         raise ValueError(f"Unmapped team slug(s) in fixture file: {unmapped}")
 
     fixtures = raw.rename(columns={"week": "Gameweek", "date": "Date"})
-    fixtures = fixtures[["Gameweek", "Date", "HomeTeam", "AwayTeam"]]
+    fixtures["Date"] = pd.to_datetime(fixtures["Date"])
+    fixtures["Kickoff"] = None
+    fixtures = fixtures[["Gameweek", "Date", "Kickoff", "HomeTeam", "AwayTeam"]]
     fixtures = fixtures.sort_values(["Gameweek", "Date"]).reset_index(drop=True)
     return fixtures
 
 
 # ---------------------------------------------------------------------------
-# 6. Reusable pipeline entry point (fit model + load real fixtures)
+# 6. The fitting procedure and prediction helpers
 # ---------------------------------------------------------------------------
 
-def build_model_and_fixtures(verbose: bool = True, goals_only: bool = False):
-    """Download data, fit the Dixon-Coles model (with promoted-team baseline
-    ratings applied), and load the real 380-fixture schedule. Shared by
-    model.py (single-match predictions) and simulate_season.py (full-season
-    Monte Carlo projection) so both stay consistent.
+def fit_season_models(history: pd.DataFrame, current: pd.DataFrame, season_teams,
+                      variants=(True, False)):
+    """THE production fitting procedure, shared by the live predictions, the
+    walk-forward track record and the season-simulation calibration, so all
+    three are the same model. `history` is completed seasons, `current` this
+    season's matches played so far (may be empty). variants lists the use_xg
+    flags to fit; two are returned as an EnsembleModel.
 
-    goals_only=True skips Understat entirely and returns just the goals-fit
-    model. It exists for development while Understat is unreachable; its
-    numbers differ from the published xG+goals ensemble and shouldn't be
-    published as if they were the same model."""
-    def log(msg):
-        if verbose:
-            print(msg)
+    Pass 1 fits the clubs that have history. If the season has clubs without
+    any (fresh promotions), their 18th-place baseline is derived from that
+    fit; once they've played, pass 2 refits everything with their own results,
+    each rating pulled toward the baseline by a Gaussian prior."""
+    historical = sorted(set(history["HomeTeam"]) | set(history["AwayTeam"]))
+    new_teams = sorted(set(season_teams) - set(historical))
+    known = current["HomeTeam"].isin(historical) & current["AwayTeam"].isin(historical)
 
-    if goals_only:
-        log("*** GOALS-ONLY MODE: no Understat xG; not the published ensemble ***")
-    log(f"Loading historical Premier League data ({TRAIN_SEASON_CODES[0]} to {TRAIN_SEASON_CODES[-1]})...")
-    training_data = load_training_data(with_xg=not goals_only)
-    log(f"  {len(training_data)} matches loaded.")
-
-    log("Downloading current-season data to determine 2026-27 team list...")
-    current_teams = load_current_season_teams()
-    log(f"  {len(current_teams)} teams: {current_teams}")
-
-    trained_teams = sorted(set(training_data["HomeTeam"]) | set(training_data["AwayTeam"]))
-    new_teams = sorted(set(current_teams) - set(trained_teams))
-    if new_teams:
-        log(f"  Teams with no recent PL history (baseline rating applied): {new_teams}")
-
-    log("Fitting Dixon-Coles models (xG-fit and goals-fit, MLE with time decay)...")
-    as_of = training_data["Date"].max() + pd.Timedelta(days=1)
+    pass1 = pd.concat([history, current[known]], ignore_index=True)
+    as_of = pass1["Date"].max() + pd.Timedelta(days=1)
 
     fitted = []
-    if not goals_only:
-        model_xg = DixonColes(trained_teams)
-        model_xg.fit(training_data, as_of=as_of, xi=XI, use_xg=True)
-        log(f"  xG-fit:    home_adv={model_xg.params_['home_adv']:.3f}  rho={model_xg.params_['rho']:.3f}")
-        fitted.append(model_xg)
+    for use_xg in variants:
+        m = DixonColes(historical).fit(pass1, as_of=as_of, xi=XI, use_xg=use_xg)
+        if new_teams:
+            # from completed seasons only: a part-played table has no 18th place
+            base_att, base_def = eighteenth_place_baseline(history, m, new_teams)
+            if (~known).any():
+                everything = pd.concat([history, current], ignore_index=True)
+                m = DixonColes(historical + new_teams).fit(
+                    everything, as_of=everything["Date"].max() + pd.Timedelta(days=1),
+                    xi=XI, use_xg=use_xg,
+                    prior={t: (base_att, base_def) for t in new_teams},
+                    prior_strength=1 / (2 * PROMOTED_PRIOR_SD ** 2))
+            else:
+                for t in new_teams:
+                    m.params_["att"][t], m.params_["def"][t] = base_att, base_def
+                    m.teams.append(t)
+        fitted.append(m)
 
-    model_goals = DixonColes(trained_teams)
-    model_goals.fit(training_data, as_of=as_of, xi=XI, use_xg=False)
-    log(f"  goals-fit: home_adv={model_goals.params_['home_adv']:.3f}  rho={model_goals.params_['rho']:.3f}")
-    fitted.append(model_goals)
+    model = EnsembleModel(*fitted) if len(fitted) == 2 else fitted[0]
+    return model, new_teams
 
-    if new_teams:
-        # Second pass: put the promoted clubs in the model and refit with their
-        # own results so far, each pulled toward that variant's own 18th-place
-        # baseline. Early in the season the prior dominates (about the baseline
-        # alone); as matches accumulate the club's own results take over.
-        promoted_matches = load_promoted_club_matches(set(trained_teams))
-        full_data = pd.concat([training_data, promoted_matches], ignore_index=True)
-        full_data = full_data.sort_values("Date").reset_index(drop=True)
-        as_of_full = full_data["Date"].max() + pd.Timedelta(days=1)
-        strength = 1 / (2 * PROMOTED_PRIOR_SD ** 2)
 
-        refitted = []
-        for m in fitted:
-            use_xg = m is not model_goals
-            base_att, base_def = eighteenth_place_baseline(training_data, m, new_teams)
-            m2 = DixonColes(trained_teams + new_teams)
-            m2.fit(full_data, as_of=as_of_full, xi=XI, use_xg=use_xg,
-                   prior={t: (base_att, base_def) for t in new_teams}, prior_strength=strength)
-            refitted.append(m2)
-        fitted = refitted
-        if not goals_only:
-            model_xg, model_goals = fitted
-        else:
-            model_goals = fitted[0]
+def predict_fixture(model, home, away, lam_scale=1.0, mu_scale=1.0, top_n=3) -> dict:
+    """Expected goals, outcome probabilities, the single most likely score and
+    the top few scorelines with their probabilities."""
+    matrix, lam, mu = model.score_matrix(home, away, lam_scale=lam_scale, mu_scale=mu_scale)
+    order = np.argsort(matrix, axis=None)[::-1][:top_n]
+    top = [(f"{i}-{j}", float(matrix[i, j]))
+           for i, j in (np.unravel_index(k, matrix.shape) for k in order)]
+    return {
+        "xh": float(lam), "xa": float(mu),
+        "p_home": float(np.tril(matrix, -1).sum()),
+        "p_draw": float(np.trace(matrix)),
+        "p_away": float(np.triu(matrix, 1).sum()),
+        "score": top[0][0],
+        "top_scores": top,
+    }
 
-        for t in new_teams:
-            played = int(((promoted_matches["HomeTeam"] == t) | (promoted_matches["AwayTeam"] == t)).sum())
-            att, deff = model_goals.rating(t)
-            log(f"  {t}: {played} matches this season blended with the 18th-place baseline "
-                f"(goals-fit att {att:+.2f}, def {deff:+.2f}; baseline att {base_att:+.2f}, def {base_def:+.2f})")
 
-    model = model_goals if goals_only else EnsembleModel(model_xg, model_goals)
+def describe(pred: dict, home: str, away: str) -> str:
+    """One plain-English line. The outcome odds and the likeliest scores are
+    stated separately because a single scoreline can't carry both: 1-1 is often
+    the likeliest exact score even when one side is clearly favoured."""
+    outcomes = [(pred["p_home"], f"{home} {pred['p_home']:.0%} to win"),
+                (pred["p_away"], f"{away} {pred['p_away']:.0%} to win"),
+                (pred["p_draw"], f"draw {pred['p_draw']:.0%}")]
+    scores = ", ".join(f"{sc} ({p:.0%})" for sc, p in pred["top_scores"])
+    return f"{max(outcomes)[1]}; likeliest scores {scores}"
 
-    log("Loading real 2026-27 fixture list (380 matches)...")
+
+# ---------------------------------------------------------------------------
+# 7. Loading everything the weekly pipeline needs
+# ---------------------------------------------------------------------------
+
+def load_data(use_understat: bool = True):
+    """(history, current, fixtures, season_teams).
+
+    use_understat=False is for when Understat is unavailable: past seasons
+    then have no xG, so the xG-fit half trains on actual goals for them (and
+    on xG for this season). On past seasons a goals-only model scored about
+    the same as the full ensemble, so the cost is small, but the outputs
+    record which mode produced them."""
+    try:
+        history = load_history(use_understat)
+    except ConnectionError as e:
+        raise SystemExit(f"{e}\n\nUnderstat is unavailable. Re-run with --no-understat to use "
+                         f"actual goals for past seasons (this season's xG is still used).")
+    current = load_current_season()
     fixtures = load_real_fixtures()
-    if set(fixtures["HomeTeam"]) | set(fixtures["AwayTeam"]) != set(current_teams):
-        raise ValueError("Fixture-file team list doesn't match current-season team list.")
-
-    return model, fixtures, new_teams
-
-
-def main():
-    model, fixtures, _ = build_model_and_fixtures()
-
-    print("Simulating all fixtures...")
-    rows = []
-    for _, f in fixtures.iterrows():
-        home, away = f["HomeTeam"], f["AwayTeam"]
-        matrix, lam, mu = model.score_matrix(home, away)
-
-        flat_idx = np.unravel_index(np.argmax(matrix), matrix.shape)
-        home_goals, away_goals = int(flat_idx[0]), int(flat_idx[1])
-        most_likely_score = f"{home_goals}-{away_goals}"
-
-        p_home = np.tril(matrix, -1).sum()
-        p_draw = np.trace(matrix)
-        p_away = np.triu(matrix, 1).sum()
-
-        if p_home >= p_draw and p_home >= p_away:
-            favorite_pct, blurb = p_home, f"{p_home:.0%} {home} win"
-        elif p_away >= p_draw:
-            favorite_pct, blurb = p_away, f"{p_away:.0%} {away} win"
-        else:
-            favorite_pct, blurb = p_draw, f"{p_draw:.0%} draw"
-        summary = f"{home} {home_goals}-{away_goals} {away} ({blurb})"
-
-        rows.append({
-            "Gameweek": int(f["Gameweek"]),
-            "Date": f["Date"].date().isoformat() if pd.notna(f["Date"]) else "",
-            "HomeTeam": home,
-            "AwayTeam": away,
-            "Expected_Home_Goals": round(float(lam), 3),
-            "Expected_Away_Goals": round(float(mu), 3),
-            "Most_Likely_Score": most_likely_score,
-            "P_Home": round(float(p_home), 4),
-            "P_Draw": round(float(p_draw), 4),
-            "P_Away": round(float(p_away), 4),
-            "Summary": summary,
-        })
-
-    output = pd.DataFrame(rows)
-    out_path = "predictions_2026_2027.csv"
-    output.to_csv(out_path, index=False)
-    print(f"Wrote {len(output)} predictions to {out_path}")
+    season_teams = sorted(set(fixtures["HomeTeam"]) | set(fixtures["AwayTeam"]))
+    if len(season_teams) != 20:
+        raise ValueError(f"Expected 20 teams in the fixture list, found {len(season_teams)}")
+    unknown = set(zip(current["HomeTeam"], current["AwayTeam"])) - set(
+        zip(fixtures["HomeTeam"], fixtures["AwayTeam"]))
+    if unknown:
+        raise ValueError(f"Results that aren't in the fixture list: {unknown}")
+    return history, current, fixtures, season_teams
 
 
 if __name__ == "__main__":
+    # `python model.py` runs the whole weekly pipeline (see update.py)
+    from update import main
     main()

@@ -1,90 +1,67 @@
 """
-Track record: how would the model's predictions have looked *before* the
-2026-27 season started, checked against what's actually happened so far?
+Walk-forward track record: what the model predicted before each gameweek,
+checked against what actually happened.
 
-This reuses backtest.py's machinery but points it at the in-progress
-2026-27 season. Crucially, it fits on ONLY the prior completed seasons
-(see model.py's TRAIN_SEASON_CODES) -- unlike predictions_2026_2027.csv's
-model, which folds already-played 2026-27 matches into training for
-rating purposes and so would be "cheating" if used to grade those same
-matches (it already saw the results). This gives an honest, un-leaked
-pre-season prediction for every match played so far, to check against
-what actually happened.
+For every gameweek played so far, the production model is refit using only
+matches played before that gameweek kicked off, then asked to predict it. So
+every prediction is honest (the model never saw the result it's graded on),
+and it's the same model and updating routine that produces the forecasts for
+upcoming matches.
+
+(One thing it can't recreate: past injury news. These are the un-adjusted
+predictions.)
 
 Run:
-    python track_record.py
-
-Output:
-    track_record_2026_2027.csv
-    site/track_record.json
+    python track_record.py     (runs the whole pipeline, see update.py)
 """
 
-import json
-
-import numpy as np
 import pandas as pd
 
-from model import load_real_fixtures
-from backtest import run_ensemble_backtest, compute_match_metrics
-from teams import CODES
-
-TARGET_CODE = "2627"
-N_TRAIN = 5  # keep in sync with model.py's TRAIN_SEASON_CODES length
+from backtest import compute_match_metrics
+from model import fit_season_models, predict_fixture
 
 
-def main():
-    print(f"Fitting a pre-season-only ensemble (xG-fit + goals-fit, trained on the {N_TRAIN}")
-    print(f"seasons before {TARGET_CODE}, no 2026-27 results included) and checking it")
-    print("against matches played so far...\n")
+def result_of(home_goals, away_goals) -> str:
+    return "H" if home_goals > away_goals else ("A" if away_goals > home_goals else "D")
 
-    results, training_data = run_ensemble_backtest(TARGET_CODE, N_TRAIN)
-    print(f"\n{len(results)} matches played so far in 2026-27\n")
 
-    m = compute_match_metrics(results, training_data)
-    print(f"{'Metric':<28}{'Model':>10}{'Naive baseline':>18}")
-    print("-" * 56)
-    print(f"{'Exact scoreline accuracy':<28}{m['exact_acc']:>9.1%} {m['naive_exact_acc']:>17.1%}")
-    print(f"{'Match result accuracy':<28}{m['result_acc']:>9.1%} {m['naive_result_acc']:>17.1%}")
-    print(f"{'Log loss (lower better)':<28}{m['log_loss']:>10.4f}{m['naive_log_loss']:>19.4f}")
-    print(f"{'Brier score (lower better)':<28}{m['brier']:>10.4f}{m['naive_brier']:>19.4f}")
+def walk_forward(history: pd.DataFrame, current: pd.DataFrame, fixtures: pd.DataFrame,
+                 season_teams) -> pd.DataFrame:
+    played = current.merge(fixtures[["Gameweek", "HomeTeam", "AwayTeam"]],
+                           on=["HomeTeam", "AwayTeam"], how="left", validate="one_to_one")
+    rows = []
+    for gameweek, matches in played.groupby("Gameweek"):
+        before = current[current["Date"] < matches["Date"].min()]
+        model, _ = fit_season_models(history, before, season_teams)
+        for r in matches.sort_values("Date").itertuples():
+            p = predict_fixture(model, r.HomeTeam, r.AwayTeam)
+            actual = f"{r.FTHG}-{r.FTAG}"
+            odds = {"H": p["p_home"], "D": p["p_draw"], "A": p["p_away"]}
+            rows.append({
+                "Gameweek": int(gameweek),
+                "Date": r.Date.date().isoformat(),
+                "HomeTeam": r.HomeTeam, "AwayTeam": r.AwayTeam,
+                "ActualScore": actual, "PredictedScore": p["score"],
+                "ActualResult": result_of(r.FTHG, r.FTAG), "PredictedResult": max(odds, key=odds.get),
+                "P_Home": p["p_home"], "P_Draw": p["p_draw"], "P_Away": p["p_away"],
+                "ExpectedHomeGoals": p["xh"], "ExpectedAwayGoals": p["xa"],
+                "Top_Scores": p["top_scores"],
+                "Top3_Hit": actual in [s for s, _ in p["top_scores"]],
+                "Matches_Known": len(before),
+            })
+    return pd.DataFrame(rows)
 
-    # attach real gameweek numbers from the official fixture list
-    fixtures = load_real_fixtures()[["Gameweek", "HomeTeam", "AwayTeam"]]
-    results = results.merge(fixtures, on=["HomeTeam", "AwayTeam"], how="left")
-    results = results.sort_values(["Gameweek", "Date"]).reset_index(drop=True)
 
-    out_path = "track_record_2026_2027.csv"
-    results.to_csv(out_path, index=False)
-    print(f"\nWrote {out_path}")
-
-    records = []
-    for _, r in results.iterrows():
-        records.append({
-            "gw": int(r["Gameweek"]),
-            "date": r["Date"],
-            "h": r["HomeTeam"], "a": r["AwayTeam"],
-            "hc": CODES[r["HomeTeam"]], "ac": CODES[r["AwayTeam"]],
-            "actual": r["ActualScore"],
-            "pred": r["PredictedScore"],
-            "exact_hit": bool(r["ActualScore"] == r["PredictedScore"]),
-            "result_hit": bool(r["ActualResult"] == r["PredictedResult"]),
-            "ph": round(float(r["P_Home"]) * 100, 1),
-            "pd": round(float(r["P_Draw"]) * 100, 1),
-            "pa": round(float(r["P_Away"]) * 100, 1),
-        })
-    summary = {
-        "n": int(m["n"]),
-        "exact_acc": round(float(m["exact_acc"]) * 100, 1),
-        "result_acc": round(float(m["result_acc"]) * 100, 1),
-        "naive_result_acc": round(float(m["naive_result_acc"]) * 100, 1),
-        "log_loss": round(float(m["log_loss"]), 4),
-        "naive_log_loss": round(float(m["naive_log_loss"]), 4),
-        "gws_covered": sorted(set(r["gw"] for r in records)),
-    }
-    with open("site/track_record.json", "w") as f:
-        json.dump({"summary": summary, "matches": records}, f, separators=(",", ":"))
-    print("Wrote site/track_record.json")
+def summarise(record: pd.DataFrame, history: pd.DataFrame) -> dict:
+    """Accuracy against a naive baseline that only knows past seasons' average
+    home/draw/away rates."""
+    m = compute_match_metrics(record, history)
+    m["top3_acc"] = float(record["Top3_Hit"].mean())
+    m["result_hits"] = int((record["PredictedResult"] == record["ActualResult"]).sum())
+    m["exact_hits"] = int((record["PredictedScore"] == record["ActualScore"]).sum())
+    return m
 
 
 if __name__ == "__main__":
+    from update import main
     main()

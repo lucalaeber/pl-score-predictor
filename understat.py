@@ -81,6 +81,9 @@ def _download_payload(season: int) -> dict:
                 timeout=TIMEOUT,
             )
             resp.raise_for_status()
+            if not resp.text.lstrip().startswith("{"):
+                raise requests.RequestException(
+                    "it returned a web page instead of data (maintenance page?)")
             return resp.json()
         except requests.RequestException as e:
             last_error = e
